@@ -13,5 +13,9 @@
                 ],
     "asar_file":  "app.asar",
     "asar_bytes":  7309235,
-    "asar_sha256":  "0c77ad914733f85b8566bd2aabbbc746079d3de3259ad915685349ff17197dc8"
+    "asar_sha256":  "0c77ad914733f85b8566bd2aabbbc746079d3de3259ad915685349ff17197dc8",
+    "apk_version":  3,
+    "apk_bytes":  29145,
+    "apk_sha256":  "4431e7993ae0074fffc3cc0fcad7efe48f73485c4438fda2505fb1bd1c912d79",
+    "apk_file":  "ReporteViaje.apk"
 }
