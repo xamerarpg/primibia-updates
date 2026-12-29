@@ -1,14 +1,17 @@
 {
-  "version": 52,
-  "sha256": "af8130385569fff692537da73bf452092a5ba110e352a6ea61dad42f93b208a2",
-  "bytes": 273821,
-  "cambios": [
-    "Módulo nuevo camino.cjs: en IDA, VUELTA y sus pruebas, Target pasa a quieto y a 1 casilla; al terminar, fallar o PARAR vuelve a como estaba. Si el juego se cierra a medias, lo devuelve al volver a entrar.",
-    "El viaje ya no espera por monstruos cercanos: solo pelea si están pegados y no puede avanzar.",
-    "Textos grabados con tipo (Barco, Banco, Venta de ítems, Otro) y nombre del NPC.",
-    "Con nombre: camina hasta la casilla alcanzable más cercana y sigue al NPC si se mueve. Si no lo ve, habla desde el lugar grabado.",
-    "Barco: confirma el viaje por el cambio de posición; con nombre, hasta 3 intentos; avisa si llegó a otro lugar.",
-    "Las rutas ya grabadas sirven: el nombre se escribe en BARCOS y en \"Nombre del banquero\".",
-    "Sin probar en el juego real."
-  ]
+    "version":  52,
+    "sha256":  "af8130385569fff692537da73bf452092a5ba110e352a6ea61dad42f93b208a2",
+    "bytes":  273821,
+    "cambios":  [
+                    "Módulo nuevo camino.cjs: en IDA, VUELTA y sus pruebas, Target pasa a quieto y a 1 casilla; al terminar, fallar o PARAR vuelve a como estaba. Si el juego se cierra a medias, lo devuelve al volver a entrar.",
+                    "El viaje ya no espera por monstruos cercanos: solo pelea si están pegados y no puede avanzar.",
+                    "Textos grabados con tipo (Barco, Banco, Venta de ítems, Otro) y nombre del NPC.",
+                    "Con nombre: camina hasta la casilla alcanzable más cercana y sigue al NPC si se mueve. Si no lo ve, habla desde el lugar grabado.",
+                    "Barco: confirma el viaje por el cambio de posición; con nombre, hasta 3 intentos; avisa si llegó a otro lugar.",
+                    "Las rutas ya grabadas sirven: el nombre se escribe en BARCOS y en \"Nombre del banquero\".",
+                    "Sin probar en el juego real."
+                ],
+    "asar_file":  "app.asar",
+    "asar_bytes":  7309235,
+    "asar_sha256":  "0c77ad914733f85b8566bd2aabbbc746079d3de3259ad915685349ff17197dc8"
 }
