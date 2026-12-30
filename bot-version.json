@@ -1,0 +1,14 @@
+{
+    "schema":  1,
+    "package":  "com.primibiaengine.app",
+    "version_code":  11201,
+    "version_name":  "1.14.1-v52",
+    "apk_file":  "PrimibiaTripBeta.apk",
+    "apk_bytes":  2464765,
+    "sha256":  "117ed05763a3136344b42e26cb11684b28268bf0f51ff31f8a9047fd762a98bc",
+    "publicado":  "2026-12-29T22:18:35-03:00",
+    "cambios":  [
+                    "Autoactualizacion integrada en la APK completa del bot: aviso al abrir, descarga del APK entero, verificacion de tamano y SHA-256, instalador de Android con confirmacion.",
+                    "Incluye cliente+bot+Viaje v52, antiKS y pantalla activa. Se conserva la firma de la v52."
+                ]
+}
