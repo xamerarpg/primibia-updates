@@ -1837,6 +1837,55 @@ class Road {
 module.exports = { Road };
 
 },
+"./alarma.cjs": function(module, exports, require) {
+'use strict';
+// Alarma al teléfono: el juego se cortó, el personaje dejó de avanzar, control de presencia o viaje fallido.
+// Solo avisa a la persona; no responde nada ni manda órdenes al juego. "Alarma al telefono.cmd" lee lo que se deja en STORE y lo envía.
+const STORE = 'viaje-alarma', CUT_MS = 5000, FRESH_MS = 5000, AGAIN_MS = 120000, TIMES = 3, LIMIT = [20, 600, 60];
+class PhoneAlarm {
+  constructor(service) { this.service = service; this.io = service.io; this.sent = 0; this.lastText = ''; this.n = 0; this.reset(); }
+  reset() { this.workedAt = null; this.sign = null; this.still = null; this.open = {}; }
+  seconds() { return this.service.settings.alarmaSeg; }
+  // Manda la alarma. El archivo se escribe aunque el juego esté cortado.
+  async fire(kind, text) {
+    this.io.alert(text); if (!this.service.settings.alarmaTel && kind !== 'prueba') return false;
+    const at = this.io.now(); this.sent++; this.lastText = new Date(at).toISOString().slice(11, 19) + ' ' + text;
+    try { await this.io.writeStore(STORE, { id: new Date(at).toISOString() + '-' + (++this.n), at, kind, text: String(text).slice(0, 200) }); return true; }
+    catch (e) { this.service.say('No se pudo dejar la alarma para el teléfono: ' + (e.message || e)); return false; }
+  }
+  // Mientras dure el problema se repite, como mucho TIMES veces.
+  hold(kind, on, text) {
+    if (!on) { delete this.open[kind]; return; }
+    const now = this.io.now(), o = this.open[kind] = this.open[kind] || { n: 0, next: now }; if (o.n >= TIMES || now < o.next) return;
+    const t = text(); if (!o.n) { this.service.say('ALARMA: ' + t); if (kind !== 'presencia') this.service.reportSoon(); }
+    o.n++; o.next = now + AGAIN_MS; this.fire(kind, t);
+  }
+  // Se llama una vez por segundo.
+  watch() {
+    const v = this.service, now = this.io.now(), s = this.io.snapshot(); if (!v.settings.alarmaTel || !v.character || v.loading) { this.reset(); return; }
+    const inside = !!s && s.inGame && !(s.character && s.character !== v.character), hunting = v.cavebotControl.status().intent;
+    if (!inside) {
+      this.still = null; this.hold('parado', false); this.hold('presencia', false); if (s && s.inGame) { this.workedAt = null; this.outAt = null; this.hold('corte', false); return; }
+      if (this.outAt == null) this.outAt = now;
+      this.hold('corte', this.workedAt !== null && this.outAt - this.workedAt <= FRESH_MS && now - this.outAt >= CUT_MS, () => 'Se cortó el juego mientras el bot trabajaba. Entra a revisar.');
+      return;
+    }
+    if (this.open.corte) v.trace('Alarma: el personaje volvió a entrar.'); this.outAt = null; this.hold('corte', false);
+    this.workedAt = !s.dead && (hunting || v.busy() || v.escape.guarded()) ? now : null;
+    this.hold('presencia', s.presence === true && !s.dead, () => 'Control de presencia: respóndelo en el juego.');
+    const holds = [...v.cavebotControl.holds], idle = !hunting || s.dead || s.lost || s.presence || !s.botOn || v.busy() || v.starting || v.recorder.recording || v.escape.guarded() || v.autoDrop.busy || holds.some(h => h === 'mana' || h === 'autodrop' || h === 'trip');
+    if (idle) { this.still = null; this.hold('parado', false); return; }
+    // Avanzar es caminar o hacerle daño a algo cercano. Pelear mucho rato quieto no es estar parado.
+    const place = String(s.position), hp = new Map((s.monsters || []).filter(m => m.dist <= 3).map(m => [m.id, m.hp])), old = this.still;
+    const moved = !old || old.place !== place || [...old.hp].some(([id, h]) => hp.has(id) && hp.get(id) < h);
+    this.still = { place, hp, at: moved ? now : old.at };
+    this.hold('parado', now - this.still.at >= this.seconds() * 1000, () => 'El personaje lleva ' + Math.round((now - this.still.at) / 1000) + ' segundos sin avanzar. Entra a revisar.');
+  }
+  report() { return (this.service.settings.alarmaTel ? 'encendida' : 'apagada') + ' | parado: ' + this.seconds() + ' s | enviadas: ' + this.sent + (this.lastText ? ' | última ' + this.lastText : ''); }
+}
+module.exports = { PhoneAlarm, ALARM_LIMIT: LIMIT };
+
+},
 "./cavebot_control.cjs": function(module, exports, require) {
 'use strict';
 // Único dueño de las transiciones automáticas de Cavebot.
@@ -1888,7 +1937,7 @@ module.exports = { CavebotControl };
 const { TripRoutes } = require('./routes.cjs');
 const INDEX = 'viaje-perfiles:v1', KEY = id => 'viaje-perfil:' + id, MAX = 30;
 const CLEAN='Respaldo automático antes de limpiar';
-const DEFAULTS={auto:false,autoOro:0,cooldownMin:2,frases:['hi','deposit all','yes'],hotkeyBanco:null,autoReporte:true,esperar:false,esperarDist:3,vigilante:true,datosJuego:'',autoDrop:false,autoDropIds:[],waitMana:false,manaPause:30,manaFull:100,pushParcels:true,banquero:''};
+const DEFAULTS={auto:false,autoOro:0,cooldownMin:2,frases:['hi','deposit all','yes'],hotkeyBanco:null,autoReporte:true,esperar:false,esperarDist:3,vigilante:true,datosJuego:'',autoDrop:false,autoDropIds:[],waitMana:false,manaPause:30,manaFull:100,pushParcels:true,banquero:'',alarmaTel:true,alarmaSeg:60};
 const clone = v => v === undefined || v === null ? null : JSON.parse(JSON.stringify(v));
 const bad = message => Object.assign(new Error(message), { code: 'validation', expected: true });
 class Profiles {
@@ -2080,7 +2129,7 @@ module.exports = { Diagnostics, tileMap };
 'use strict';
 // Reporte para diagnosticar fallos. No envía nada: el envío lo hace aparte "Enviar reporte.cmd".
 const { summary } = require('./routes.cjs');
-const VERSION = 'v52', LOG_LINES = 80, MAX_CHARS = 76000;
+const VERSION = 'v54', LOG_LINES = 80, MAX_CHARS = 76000;
 // Sin nombres: ni el del personaje ni los de otros jugadores hacen falta para reparar.
 function redact(text, character) {
   let t = String(text).replace(/(PK en pantalla: )[^\n]*/g, (_, p) => p + '(jugador).');
@@ -2108,6 +2157,7 @@ function buildReport(service, io) {
     part('ESCAPE', () => { const p = esc.problems(); return info('escape') + ' | ' + (esc.settings.on ? 'activado' : 'apagado') + ' | ' + ([...p.blocking, ...p.notes].join('; ') || 'listo'); }),
     part('Curación de escape', () => JSON.stringify(esc.settings.healing)),
     part('Alarma PK', () => { const p = io.pkAlarm(); return (p.enabled ? 'encendida' : 'apagada') + ' | PK a la vista: ' + p.threats.length + ' | te atacaron hace 5 min: ' + service.escape.hits.size; }),
+    part('Alarma al teléfono', () => service.phone.report()),
     part('Motor', () => io.stats()),
     part('Caza', () => io.huntSettings()), part('Target en el camino', () => service.road.report()),
     part('NPC a la vista', () => io.npcs().slice(0, 6).map(n => n.name + ' a ' + n.dist).join(', ') || 'ninguno'),
@@ -2153,6 +2203,7 @@ const { AutoDrop } = require('./autodrop.cjs');
 const { ManaRest } = require('./manarest.cjs');
 const { Vida } = require('./vida.cjs');
 const { Road } = require('./camino.cjs');
+const { PhoneAlarm, ALARM_LIMIT } = require('./alarma.cjs');
 const { SpearPick } = require('./recoger.cjs');
 const { CavebotControl } = require('./cavebot_control.cjs');
 const { Profiles } = require('./profiles.cjs');
@@ -2174,9 +2225,9 @@ class TripService {
   constructor(io, { onChange = () => {}, playerOptions = {}, diagnostics = null } = {}) {
     this.diagnostics = diagnostics || new Diagnostics(() => io.now()); this.diagnostics.onFault = () => { this.reportSoon(); this.onChange(); };
     this.io = io; this.onChange = onChange; this.playerOptions = playerOptions;
-    this.settings = { auto: false, autoOro: 0, cooldownMin: 2, frases: PHRASES.slice(), hotkeyBanco: null, autoReporte: true, esperar: false, esperarDist: 3, vigilante: true, datosJuego: '', autoDrop: false, autoDropIds: [], waitMana: false, manaPause: 30, manaFull: 100, pushParcels: true, spears: true, spearsLow: 3, banquero: '' }; this.planner = new TripPlanner(this.settings); this.playerOptions = { ...playerOptions, pushObstacles: true }; this.cavebotControl = new CavebotControl(this);
+    this.settings = { auto: false, autoOro: 0, cooldownMin: 2, frases: PHRASES.slice(), hotkeyBanco: null, autoReporte: true, esperar: false, esperarDist: 3, vigilante: true, datosJuego: '', autoDrop: false, autoDropIds: [], waitMana: false, manaPause: 30, manaFull: 100, pushParcels: true, spears: true, spearsLow: 3, banquero: '', alarmaTel: true, alarmaSeg: 60 }; this.planner = new TripPlanner(this.settings); this.playerOptions = { ...playerOptions, pushObstacles: true }; this.cavebotControl = new CavebotControl(this);
     this.state = 'idle'; this.message = ''; this.blocked = false; this.pending = false; this.player = null; this.character = null; this.progress = null; this.log = []; this.failures = []; this.reportAt = null; this.lastReport = null;
-    this.saving = Promise.resolve(); this.setRoutes(new TripRoutes()); this.escape = new Escape(this); this.combat = new Combat(this); this.compat = new Compat(this); this.autoDrop = new AutoDrop(this); this.manaRest = new ManaRest(this); this.spears = new SpearPick(this); this.profiles = new Profiles(this); this.vida = new Vida(this); this.road = new Road(this);
+    this.saving = Promise.resolve(); this.setRoutes(new TripRoutes()); this.escape = new Escape(this); this.combat = new Combat(this); this.compat = new Compat(this); this.autoDrop = new AutoDrop(this); this.manaRest = new ManaRest(this); this.spears = new SpearPick(this); this.profiles = new Profiles(this); this.vida = new Vida(this); this.road = new Road(this); this.phone = new PhoneAlarm(this);
   }
   setRoutes(routes) { this.learned = new Map(); this.routes = routes; this.recorder = new TripRecorder(routes, { tileKind: t => this.io.tileKind(t), now: () => this.io.now(), bankPhrases: () => this.settings.frases, learned: this.learned, onChange: save => { if (save) this.save(); this.onChange(); } }); }
   // Ruta lista para reproducir: con los cambios de piso mal grabados corregidos. Lo guardado no se toca.
@@ -2264,7 +2315,7 @@ class TripService {
   reportTick() { if (this.reportAt === null || this.io.now() < this.reportAt) return; return this.publishReport('auto').catch(e => this.say('No se pudo dejar el reporte: ' + e.message)); }
   configure(patch) {
     const n = v => Math.max(0, Math.trunc(Number(v) || 0)), s = { ...this.settings, ...patch };
-    this.settings = { auto: s.auto === true, autoOro: n(s.autoOro), cooldownMin: n(s.cooldownMin), frases: parsePhrases(s.frases), hotkeyBanco: Number.isInteger(s.hotkeyBanco) ? s.hotkeyBanco : null, autoReporte: s.autoReporte !== false, esperar: s.esperar === true, esperarDist: Math.min(7, Math.max(1, n(s.esperarDist) || 3)), vigilante: s.vigilante !== false, datosJuego: String(s.datosJuego || '').slice(0, 20), autoDrop: s.autoDrop === true, autoDropIds: [...new Set((Array.isArray(s.autoDropIds) ? s.autoDropIds : String(s.autoDropIds || '').split(/[^0-9]+/)).map(Number).filter(x => Number.isInteger(x) && x > 0))].slice(0, 80), waitMana: s.waitMana === true, manaPause: Math.min(99, Math.max(0, n(s.manaPause ?? 30))), manaFull: Math.min(100, Math.max(1, n(s.manaFull ?? 100))), pushParcels: s.pushParcels !== false, spears: s.spears !== false, spearsLow: Math.min(50, n(s.spearsLow ?? 3)), banquero: cleanName(s.banquero) };
+    this.settings = { auto: s.auto === true, autoOro: n(s.autoOro), cooldownMin: n(s.cooldownMin), frases: parsePhrases(s.frases), hotkeyBanco: Number.isInteger(s.hotkeyBanco) ? s.hotkeyBanco : null, autoReporte: s.autoReporte !== false, esperar: s.esperar === true, esperarDist: Math.min(7, Math.max(1, n(s.esperarDist) || 3)), vigilante: s.vigilante !== false, datosJuego: String(s.datosJuego || '').slice(0, 20), autoDrop: s.autoDrop === true, autoDropIds: [...new Set((Array.isArray(s.autoDropIds) ? s.autoDropIds : String(s.autoDropIds || '').split(/[^0-9]+/)).map(Number).filter(x => Number.isInteger(x) && x > 0))].slice(0, 80), waitMana: s.waitMana === true, manaPause: Math.min(99, Math.max(0, n(s.manaPause ?? 30))), manaFull: Math.min(100, Math.max(1, n(s.manaFull ?? 100))), pushParcels: s.pushParcels !== false, spears: s.spears !== false, spearsLow: Math.min(50, n(s.spearsLow ?? 3)), banquero: cleanName(s.banquero), alarmaTel: s.alarmaTel !== false, alarmaSeg: Math.min(ALARM_LIMIT[1], Math.max(ALARM_LIMIT[0], n(s.alarmaSeg) || ALARM_LIMIT[2])) };
     this.playerOptions.pushObstacles = this.settings.pushParcels;
     if (patch.esperar === false) this.combat.disable();
     if (patch.autoDrop === false && this.autoDrop && this.autoDrop.holding) this.autoDrop.release(true, 'apagado');
@@ -2281,11 +2332,11 @@ class TripService {
     if (!name || name === this.character || this.loading) return;
     this.loading = true;
     try {
-      this.combat.reset();
+      this.combat.reset(); this.phone.reset();
       if (this.busy()) this.abort(); const data = await this.io.load(name);
       if (this.recorder.recording) this.recorder.recording = null;
       this.setRoutes(data && data.routes ? TripRoutes.parse(data.routes) : new TripRoutes());
-      this.settings = { auto: false, autoOro: 0, cooldownMin: 2, frases: PHRASES.slice(), hotkeyBanco: null, autoReporte: true, esperar: false, esperarDist: 3, vigilante: true, datosJuego: '', autoDrop: false, autoDropIds: [], waitMana: false, manaPause: 30, manaFull: 100, pushParcels: true, spears: true, spearsLow: 3, banquero: '', ...(data && data.settings || {}) }; if (this.autoDrop) this.autoDrop.reset(); if (this.manaRest) this.manaRest.reset(); if (this.spears) this.spears.reset(); if (!Array.isArray(this.settings.autoDropIds)) this.settings.autoDropIds = []; this.settings.autoDrop = this.settings.autoDrop === true; this.settings.waitMana = this.settings.waitMana === true; this.playerOptions.pushObstacles = this.settings.pushParcels !== false;
+      this.settings = { auto: false, autoOro: 0, cooldownMin: 2, frases: PHRASES.slice(), hotkeyBanco: null, autoReporte: true, esperar: false, esperarDist: 3, vigilante: true, datosJuego: '', autoDrop: false, autoDropIds: [], waitMana: false, manaPause: 30, manaFull: 100, pushParcels: true, spears: true, spearsLow: 3, banquero: '', alarmaTel: true, alarmaSeg: 60, ...(data && data.settings || {}) }; if (this.autoDrop) this.autoDrop.reset(); if (this.manaRest) this.manaRest.reset(); if (this.spears) this.spears.reset(); if (!Array.isArray(this.settings.autoDropIds)) this.settings.autoDropIds = []; this.settings.autoDrop = this.settings.autoDrop === true; this.settings.waitMana = this.settings.waitMana === true; this.playerOptions.pushObstacles = this.settings.pushParcels !== false;
       this.planner.configure({ ...this.settings, cooldownMs: this.settings.cooldownMin * 60000 }); this.planner.reset(); this.pending = false; this.blocked = false; this.character = name;
       this.escape.load(data && data.escape, data && data.escapeBackup);
       this.road.load(data && data.roadBackup); await this.vida.load(name);
@@ -2447,7 +2498,7 @@ class TripService {
       // A mitad de camino el Cavebot andaría en un lugar equivocado: queda apagado hasta que la persona decida.
       this.block();
       this.say((r.code === 'aborted' ? 'VIAJE DETENIDO' : 'VIAJE FALLIDO: ' + r.error) + '.' + (left ? ' El Cavebot queda apagado; curación, ataque y alarmas siguen igual.' : '') + (this.settings.auto ? ' Para seguir, vuelve a la cueva y enciende el Cavebot: Viaje se reactiva solo.' : ' Para seguir, vuelve a la cueva, enciende el Cavebot y pulsa EJECUTAR.'));
-      if (r.code !== 'aborted') this.io.alert('Viaje fallido: ' + r.error);
+      if (r.code !== 'aborted') this.phone.fire('viaje', 'Viaje fallido: ' + r.error);
     } else this.block(); // faltaba algo antes de salir: no reintentar en bucle
     return r;
   }
@@ -2580,6 +2631,7 @@ ${routeCard('ida', 'IDA por etapas', 'Graba caminando. Al llegar a un capitán o
 <div class="pt-card"><b>ESPERAR AL COMBATE</b> <span data-e="wait-state"></span><div><label><input type="checkbox" data-e="wait"> Pausar el Cavebot mientras haya monstruos a</label><label><input type="number" min="1" max="7" data-e="wait-dist"> casillas o menos</label></div><div class="pt-note">Target debe estar encendido. Sigue solo cuando no quede ninguno cerca, o si pasan 20 segundos sin hacerles daño.</div><button data-a="keep-off">Dejar apagado</button></div>
 <div class="pt-card"><b>CONTROL DE CAVEBOT</b> <span data-e="cavebot-state"></span><div><button data-a="cavebot-off" class="pt-danger">APAGAR CAVEBOT (no reanudar automáticamente)</button></div><div class="pt-note">Apagado manual es intención tuya: combate, maná y AutoDrop no volverán a encenderlo. Para reactivarlo, enciéndelo con el interruptor de Cavebot.</div></div>
 <div class="pt-card"><b>ÚLTIMA MUERTE O CORTE EN PELEA</b><div class="pt-note">Guarda el último minuto: vida, maná, golpes y quién los dio. Sale en el reporte, que se deja listo solo.</div><div data-e="life" style="white-space:pre-wrap;max-height:260px;overflow:auto;font:12px monospace"></div></div>
+<div class="pt-card"><b>ALARMA AL TELÉFONO</b> <span data-e="phone-state"></span><div><label><input type="checkbox" data-e="phone-on"> Avisarme si se corta el juego, sale el control de presencia, falla un viaje o el personaje deja de avanzar</label></div><div><label>Avisar tras <input type="number" min="20" max="600" data-e="phone-sec"> segundos sin avanzar</label></div><button data-a="phone-test">Probar alarma</button><div class="pt-note">Windows: deja abierto "Alarma al telefono.cmd"; suena en la app Primibia Alarma. Android: suena en este mismo teléfono. Se repite hasta 3 veces. Si tu script espera quieto a propósito, sube los segundos. Si sales del juego con el Cavebot encendido, también avisa.</div></div>
 <div class="pt-card"><b>RECOGER SPEARS</b> <span data-e="spears-state"></span><div><label><input type="checkbox" data-e="spears-on"> Recoger siempre las spears que haya en pantalla antes de seguir</label></div><div><label>Durante la pelea, ir a buscarlas si me quedan <input type="number" min="0" max="50" data-e="spears-low"> o menos en la mano</label></div><div class="pt-note">El Cavebot espera hasta recogerlas todas. Peleando recoge las que tengas pegadas. Las deja si no queda capacidad, si no se puede llegar o si hay otro jugador al lado.</div></div>
 <div class="pt-card"><b>AUTO DROP</b> <span data-e="drop-state"></span><div><label><input type="checkbox" data-e="drop-on"> Tirar automáticamente objetos de mis mochilas abiertas</label></div><div><label>IDs en AutoDrop (se llenan solos al tocar un objeto; también puedes editarlos): <input data-e="drop-ids" placeholder="toca un objeto en las mochilas abiertas"></label></div><div class="pt-note">Abre tus mochilas en el juego y toca los objetos de la lista de abajo para agregarlos; toca de nuevo para quitarlos. Sólo tira cuando no hay monstruos ni PK visibles y estás quieto. Pausa el Cavebot mientras tira. Nunca tira oro, platino ni cristales.</div><div data-e="drop-found"></div></div>
 <div class="pt-card"><b>ESPERAR MANÁ</b> <span data-e="mana-state"></span><div><label><input type="checkbox" data-e="mana-on"> Pausar el Cavebot mientras el maná carga</label></div><div><label>Pausar si el maná está en <input type="number" min="0" max="99" data-e="mana-low"> % o menos</label><label>Reanudar al llegar a <input type="number" min="1" max="100" data-e="mana-full"> %</label></div><div class="pt-note">Sólo pausa el Cavebot si no hay una prioridad mayor: escape, combate o viaje. Si aparece un monstruo cede el control a Esperar al combate. AutoDrop puede seguir tirando mientras esperas maná, porque no mueve al personaje.</div></div>
@@ -2591,7 +2643,7 @@ ${routeCard('escape', 'ESCAPE', 'Grábala con el Cavebot apagado, pasando por la
 <div><b>Añadir a la grabación, en el lugar donde estás</b><div>Hotkey <select data-e="slot"></select> hacia <select data-e="dir"><option value="">(sin dirección)</option><option value="0,0">mi casilla</option><option value="0,-1">norte</option><option value="1,0">este</option><option value="0,1">sur</option><option value="-1,0">oeste</option></select><button data-a="add-hotkey">Añadir</button></div>
 <div>Vender aquí (opcional, un ítem por línea)<textarea data-e="sell" rows="2"></textarea><button data-a="add-sell">Añadir venta</button><button data-a="add-bank">El banco va aquí</button></div><div class="pt-note">Cuerda, pala, escaleras y hotkeys de texto se graban solas. Las demás hotkeys se añaden aquí. Sin "El banco va aquí", el depósito se hace al final de IDA.</div></div></details>`;
 function mountPanel(window, service, io) {
-  const d = window.document; let sec = null, active = false, hidden = [], navigating = false, ask = null, slotKey = '', bankKey = '', profileChoice = '', profileSig = '';
+  const d = window.document; let sec = null, active = false, hidden = [], navigating = false, ask = null, slotKey = '', bankKey = '', profileChoice = '', profileSig = '', dropSig = '', idaSig = '', top = 0, outer = 0, watcher = null;
   const e = n => sec.querySelector(`[data-e="${n}"]`), rows = () => Array.from(d.querySelectorAll('.bui-nav-list .bui-row')).filter(x => x.id !== ROW);
   const info = w => routeInfo(service, w);
   const esc = escapePanel(d, n => e(n), service, io, () => render());
@@ -2630,18 +2682,18 @@ function mountPanel(window, service, io) {
       card.append(head, lab, t, bt, note); box.appendChild(card);
     }
   }
-  function fillSettings() { const s = service.settings; esc.fill(true); e('gold').value = s.autoOro || ''; e('phrases').value = s.frases.join('\n'); e('banker').value = s.banquero || ''; fillBank(); e('auto-report').checked = s.autoReporte; e('cooldown').value = s.cooldownMin; e('wait').checked = s.esperar; e('watch').checked = s.vigilante; e('wait-dist').value = s.esperarDist; e('drop-on').checked = s.autoDrop === true; e('drop-ids').value = (s.autoDropIds || []).join(', '); e('spears-on').checked = s.spears !== false; e('spears-low').value = s.spearsLow; e('mana-on').checked = s.waitMana === true; e('mana-low').value = s.manaPause; e('mana-full').value = s.manaFull; e('push-parcels').checked = s.pushParcels !== false; }
+  function fillSettings() { const s = service.settings; esc.fill(true); e('gold').value = s.autoOro || ''; e('phrases').value = s.frases.join('\n'); e('banker').value = s.banquero || ''; fillBank(); e('auto-report').checked = s.autoReporte; e('cooldown').value = s.cooldownMin; e('wait').checked = s.esperar; e('watch').checked = s.vigilante; e('wait-dist').value = s.esperarDist; e('drop-on').checked = s.autoDrop === true; e('drop-ids').value = (s.autoDropIds || []).join(', '); e('spears-on').checked = s.spears !== false; e('spears-low').value = s.spearsLow; e('phone-on').checked = s.alarmaTel !== false; e('phone-sec').value = s.alarmaSeg; e('mana-on').checked = s.waitMana === true; e('mana-low').value = s.manaPause; e('mana-full').value = s.manaFull; e('push-parcels').checked = s.pushParcels !== false; }
   function render() {
     drawFloat(); const row = d.getElementById(ROW), sw = row && row.querySelector('.bui-switch'); if (sw && sw.getAttribute('aria-checked') !== String(service.settings.auto)) sw.setAttribute('aria-checked', String(service.settings.auto));
-    if (!sec) return; const rec = service.recorder.recording, busy = service.busy();
+    if (!sec) return; const rec = service.recorder.recording, busy = service.busy(); seeTop();
     text('state', (rec ? 'grabando ' + rec.toUpperCase() : busy ? service.state : service.blocked ? (service.settings.auto ? 'detenido por un fallo: enciende el Cavebot en la cueva o pulsa EJECUTAR' : 'detenido') : service.pending ? 'esperando pasar por el inicio de IDA' : service.settings.auto ? 'vigilando el oro' : 'apagado') + (service.progress ? ` (paso ${service.progress.join(' de ')})` : ''));
     { const ps = e('profile-select'), list = service.profiles.list || [], sig = list.map(p => p.id + p.name + p.updatedAt).join('|'); if (sig !== profileSig) { profileSig = sig; ps.textContent = ''; if (!list.length) { const o = d.createElement('option'); o.value = ''; o.textContent = '(no hay perfiles guardados)'; ps.appendChild(o); } else { for (const p of list) { const o = d.createElement('option'); o.value = p.id; o.textContent = p.name + ' — ' + (p.character || '') + ' — ' + String(p.updatedAt || '').slice(0, 16).replace('T', ' '); ps.appendChild(o); } if (!list.some(p => p.id === profileChoice)) profileChoice = list[0].id; ps.value = profileChoice; } } text('profiles-msg', service.profiles.msg); }
     { let gs = ''; try { gs = service.goldText(); } catch (_) { } text('gold-seen', gs); e('gold-seen').style.color = /\(ábrelas/.test(gs) ? '#ffb3aa' : ''; }
     text('message', service.message); text('faults', 'Errores captados: ' + faults()); text('report-state', reportState); text('wait-state', service.combat.holding ? 'Cavebot en pausa: hay monstruos cerca' : service.settings.esperar ? 'activado' : 'apagado');
-    text('cavebot-state', service.cavebotControl.report());     text('drop-state', service.autoDrop.report()); let found = []; try { found = service.autoDrop.rows(); } catch (_) { } const uniq = {}; for (const r of found) { if (!uniq[r.id]) uniq[r.id] = { id: r.id, name: r.name, n: 0 }; uniq[r.id].n++; } const dropBox = e('drop-found'); dropBox.textContent = ''; const dropHead = d.createElement('div'); dropHead.className = 'pt-note'; dropHead.textContent = found.length ? 'Abre las mochilas y toca un objeto para agregarlo o quitarlo de AutoDrop:' : 'No detecto objetos en mochilas abiertas. Ábrelas en el juego y espera un momento.'; dropBox.appendChild(dropHead); const chosen = new Set(service.settings.autoDropIds || []); for (const x of Object.values(uniq)) { const bt = d.createElement('button'); bt.type = 'button'; bt.dataset.a = 'drop-toggle'; bt.dataset.i = String(x.id); bt.textContent = (chosen.has(x.id) ? '✓ EN AUTO DROP: ' : '＋ Añadir a AutoDrop: ') + x.name + (x.n > 1 ? ' ×' + x.n + ' pilas' : ''); bt.style.margin = '3px'; if (chosen.has(x.id)) bt.style.borderColor = '#78b86a'; dropBox.appendChild(bt); } 
-    text('road', service.road.backup ? 'activo ahora' : ''); text('life', service.vida.text()); text('mana-state', service.manaRest.report()); text('spears-state', service.spears.report());
+    text('cavebot-state', service.cavebotControl.report());     text('drop-state', service.autoDrop.report()); let found = []; try { found = service.autoDrop.rows(); } catch (_) { } const uniq = {}; for (const r of found) { if (!uniq[r.id]) uniq[r.id] = { id: r.id, name: r.name, n: 0 }; uniq[r.id].n++; } const dropNow = JSON.stringify([Object.values(uniq), service.settings.autoDropIds || []]); if (dropNow !== dropSig) { dropSig = dropNow; const dropBox = e('drop-found'); dropBox.textContent = ''; const dropHead = d.createElement('div'); dropHead.className = 'pt-note'; dropHead.textContent = found.length ? 'Abre las mochilas y toca un objeto para agregarlo o quitarlo de AutoDrop:' : 'No detecto objetos en mochilas abiertas. Ábrelas en el juego y espera un momento.'; dropBox.appendChild(dropHead); const chosen = new Set(service.settings.autoDropIds || []); for (const x of Object.values(uniq)) { const bt = d.createElement('button'); bt.type = 'button'; bt.dataset.a = 'drop-toggle'; bt.dataset.i = String(x.id); bt.textContent = (chosen.has(x.id) ? '✓ EN AUTO DROP: ' : '＋ Añadir a AutoDrop: ') + x.name + (x.n > 1 ? ' ×' + x.n + ' pilas' : ''); bt.style.margin = '3px'; if (chosen.has(x.id)) bt.style.borderColor = '#78b86a'; dropBox.appendChild(bt); } }
+    text('road', service.road.backup ? 'activo ahora' : ''); text('life', service.vida.text()); text('mana-state', service.manaRest.report()); text('spears-state', service.spears.report()); text('phone-state', service.phone.report());
     esc.draw(text); drawBoats();
-    { const box = e('ida-editor'); box.textContent = ''; const steps = service.routes.ida || []; if (!steps.length) box.textContent = 'IDA vacía.'; steps.forEach((st, i) => { const row = d.createElement('div'); row.style.cssText = 'display:flex;gap:6px;align-items:center;padding:3px 0'; let label = ''; if (st.k === 'm') label = 'Caminar a ' + st.p.join(','); else if (st.k === 'f') label = 'Cambio de piso ' + st.via + ' → ' + st.p.join(','); else if (st.k === 'h') label = 'Hotkey: ' + (st.name || st.words); else if (st.k === 'sell') label = 'Vender: ' + st.items.join(', '); else if (st.k === 'u') label = (st.door ? 'Abrir puerta en ' : 'Usar casilla ') + st.t.join(','); else if (st.k === 'wait') label = 'Esperar ' + st.ms / 1000 + ' s'; else if (st.k === 'bank') label = 'Depositar oro en el banco'; else if (st.k === 'talk') label = (st.waitMove ? 'BARCO / NPC + esperar viaje: ' : st.npc === 'venta' ? 'Vender a NPC: ' : 'Hablar NPC: ') + (st.who ? st.who + ': ' : '') + st.lines.join(' → ') + (st.waitMove && st.p ? ' → ' + st.p.join(',') : ''); const tx = d.createElement('span'); tx.style.flex = '1'; tx.textContent = (i + 1) + '. ' + label; row.appendChild(tx); for (const [act, title, dis] of [['up','↑',i===0],['down','↓',i===steps.length-1],['del','✕',false]]) { const bt = d.createElement('button'); bt.type = 'button'; bt.dataset.a = act; bt.dataset.i = String(i); bt.textContent = title; bt.title = act === 'up' ? 'Subir etapa' : act === 'down' ? 'Bajar etapa' : 'Borrar etapa'; bt.disabled = !!rec || busy || dis; row.appendChild(bt); } box.appendChild(row); }); }
+    const idaNow = JSON.stringify([service.routes.ida || [], !!rec, busy]); if (idaNow !== idaSig) { idaSig = idaNow; const box = e('ida-editor'); box.textContent = ''; const steps = service.routes.ida || []; if (!steps.length) box.textContent = 'IDA vacía.'; steps.forEach((st, i) => { const row = d.createElement('div'); row.style.cssText = 'display:flex;gap:6px;align-items:center;padding:3px 0'; let label = ''; if (st.k === 'm') label = 'Caminar a ' + st.p.join(','); else if (st.k === 'f') label = 'Cambio de piso ' + st.via + ' → ' + st.p.join(','); else if (st.k === 'h') label = 'Hotkey: ' + (st.name || st.words); else if (st.k === 'sell') label = 'Vender: ' + st.items.join(', '); else if (st.k === 'u') label = (st.door ? 'Abrir puerta en ' : 'Usar casilla ') + st.t.join(','); else if (st.k === 'wait') label = 'Esperar ' + st.ms / 1000 + ' s'; else if (st.k === 'bank') label = 'Depositar oro en el banco'; else if (st.k === 'talk') label = (st.waitMove ? 'BARCO / NPC + esperar viaje: ' : st.npc === 'venta' ? 'Vender a NPC: ' : 'Hablar NPC: ') + (st.who ? st.who + ': ' : '') + st.lines.join(' → ') + (st.waitMove && st.p ? ' → ' + st.p.join(',') : ''); const tx = d.createElement('span'); tx.style.flex = '1'; tx.textContent = (i + 1) + '. ' + label; row.appendChild(tx); for (const [act, title, dis] of [['up','↑',i===0],['down','↓',i===steps.length-1],['del','✕',false]]) { const bt = d.createElement('button'); bt.type = 'button'; bt.dataset.a = act; bt.dataset.i = String(i); bt.textContent = title; bt.title = act === 'up' ? 'Subir etapa' : act === 'down' ? 'Bajar etapa' : 'Borrar etapa'; bt.disabled = !!rec || busy || dis; row.appendChild(bt); } box.appendChild(row); }); }
     let ni = null; try { ni = service.nativeInfo(); } catch (_) { } const native = ni ? 'Script cargado: ' + (ni.name || 'sin nombre') + ', ' + ni.count + ' waypoints.' + (ni.labels.length ? ' Etiquetas: ' + ni.labels.slice(0, 20).map(l => l.name + ' (' + l.at + ')').join(', ') + '.' : '') + ' Solo se copia; el script no cambia.' : 'Para importar, carga el script en la pestaña Cavebot (puede estar apagado).';
     for (const w of ['ida', 'vuelta', 'escape']) { text('info-' + w, info(w)); e('fix-' + w).hidden = rec !== w || !service.recorder.lastFloor; if (w !== 'escape') { e('add-' + w).hidden = rec !== w; text('add-msg-' + w, rec === w ? service.message : ''); let ns = []; if (rec === w) try { ns = io.npcs().slice(0, 4); } catch (_) { } text('add-seen-' + w, ns.length ? 'NPC a la vista: ' + ns.map(n => n.name + ' (a ' + n.dist + ')').join(', ') : ''); } if (w !== 'escape') text('imp-' + w, native); e('ask-' + w).hidden = !(ask && ask.w === w); if (ask && ask.w === w) text('ask-text-' + w, ask.text); }
     sec.querySelectorAll('[data-a]').forEach(b => {
@@ -2669,8 +2721,9 @@ function mountPanel(window, service, io) {
     clear(w) { if (service.routes.get(w).length) ask = { w, text: `¿Borrar la ruta de ${w.toUpperCase()}?`, yes: () => said(service.recorder.clear(w)) }; },
     test(w) { service.test(w).then(r => { if (r.code) service.say((r.code === 'aborted' ? 'Prueba detenida' : 'La prueba falló: ' + r.error) + '.'); }); },
     'ask-yes'() { const a = ask; ask = null; if (a) a.yes(); }, 'ask-no'() { ask = null; },
+    async 'phone-test'() { if (await service.phone.fire('prueba', 'Prueba de alarma desde Viaje.')) service.say('Alarma de prueba lista. Si "Alarma al telefono.cmd" está abierto, el teléfono suena en unos segundos.'); },
     'keep-off'() { service.combat.keepOff(); }, 'cavebot-off'() { service.cavebotControl.userOff('botón Apagar Cavebot'); service.say('Cavebot apagado. Combate, maná y AutoDrop no lo reanudarán hasta que lo enciendas tú.'); },
-    up(i) { const a = service.routes.ida; if (i > 0) { [a[i - 1], a[i]] = [a[i], a[i - 1]]; service.save(); } }, down(i) { const a = service.routes.ida; if (i < a.length - 1) { [a[i + 1], a[i]] = [a[i], a[i + 1]]; service.save(); } }, del(i) { ask = { w: 'ida', text: '¿Borrar esta etapa de IDA?', yes: () => { service.routes.ida.splice(i, 1); service.save(); } }; },
+    up(n) { const i = Number(n), a = service.routes.ida; if (i > 0) { [a[i - 1], a[i]] = [a[i], a[i - 1]]; service.save(); } }, down(n) { const i = Number(n), a = service.routes.ida; if (i < a.length - 1) { [a[i + 1], a[i]] = [a[i], a[i + 1]]; service.save(); } }, del(i) { ask = { w: 'ida', text: '¿Borrar esta etapa de IDA?', yes: () => { service.routes.ida.splice(i, 1); service.save(); } }; },
     async 'profile-save'() { const r = await service.profiles.save(e('profile-name').value); profileChoice = r.id; service.say(service.profiles.msg); },
     async 'profile-load'() { const id = e('profile-select').value || profileChoice; const r = await service.profiles.load(id); profileChoice = r.id; fillSettings(); service.say(service.profiles.msg); },
     async 'profile-del'() { const id = e('profile-select').value || profileChoice; const r = await service.profiles.remove(id); service.say(service.profiles.msg); },
@@ -2692,7 +2745,7 @@ function mountPanel(window, service, io) {
     }
   };
   function build() {
-    sec = d.createElement('div'); sec.id = SEC; sec.innerHTML = HTML; sec.style.display = 'none'; esc.wire(); fillSettings();
+    sec = d.createElement('div'); sec.id = SEC; for (const n of ['scroll', 'scrollend', 'wheel', 'touchmove', 'pointerup']) sec.addEventListener(n, seeTop, { passive: true }); sec.innerHTML = HTML; sec.style.display = 'none'; esc.wire(); fillSettings();
     // Que los atajos del motor no se coman lo que se escribe aquí (Ctrl+C, Enter, letras).
     for (const n of ['keydown', 'keyup', 'keypress', 'copy']) sec.addEventListener(n, ev => ev.stopPropagation());
     e('phrases').addEventListener('change', () => { service.configure({ frases: e('phrases').value }); render(); });
@@ -2706,6 +2759,8 @@ function mountPanel(window, service, io) {
     e('drop-ids').addEventListener('change', () => { service.configure({ autoDropIds: e('drop-ids').value }); e('drop-ids').value = service.settings.autoDropIds.join(', '); render(); });
     e('spears-on').addEventListener('change', () => { service.configure({ spears: e('spears-on').checked }); render(); });
     e('spears-low').addEventListener('change', () => { service.configure({ spearsLow: e('spears-low').value === '' ? 3 : e('spears-low').value }); e('spears-low').value = service.settings.spearsLow; });
+    e('phone-on').addEventListener('change', () => { service.configure({ alarmaTel: e('phone-on').checked }); render(); });
+    e('phone-sec').addEventListener('change', () => { service.configure({ alarmaSeg: e('phone-sec').value }); e('phone-sec').value = service.settings.alarmaSeg; render(); });
     e('mana-on').addEventListener('change', () => { service.configure({ waitMana: e('mana-on').checked }); render(); });
     e('mana-low').addEventListener('change', () => { service.configure({ manaPause: e('mana-low').value }); e('mana-low').value = service.settings.manaPause; });
     e('mana-full').addEventListener('change', () => { service.configure({ manaFull: e('mana-full').value }); e('mana-full').value = service.settings.manaFull; });
@@ -2721,7 +2776,18 @@ function mountPanel(window, service, io) {
     if (!sec.isConnected) detail.appendChild(sec); sec.style.display = 'block'; active = true; fillSettings();
     const own = d.getElementById(ROW); if (own) own.setAttribute('aria-current', 'true'); rows().forEach(x => x.setAttribute('aria-current', 'false')); io.refreshHotbar().then(render); render();
   }
-  function leave() { if (!active) return; active = false; sec.style.display = 'none'; hidden.forEach(x => { x.style.display = ''; }); hidden = []; const r = d.getElementById(ROW); if (r) r.setAttribute('aria-current', 'false'); }
+  // El motor redibuja su ventana mientras trabaja y saca esta sección: vuelve a su sitio y a la misma altura.
+  function seeTop() {
+    if (watcher) { const l = watcher.takeRecords(); if (l.length) keep(l); }
+    if (active && sec.isConnected) { top = sec.scrollTop; outer = sec.parentElement.scrollTop; }
+  }
+  function keep(list) {
+    const det = d.querySelector('.bui-detail'); if (!active || !det) return;
+    const moved = !det.contains(sec); if (moved) det.appendChild(sec);
+    if (moved || list.some(m => Array.from(m.addedNodes).some(n => n.contains(sec)))) { sec.scrollTop = top; det.scrollTop = outer; }
+    for (const x of det.children) if (x !== sec && x.style.display !== 'none') { x.style.display = 'none'; hidden.push(x); }
+  }
+  function leave() { if (!active) return; active = false; top = outer = 0; sec.style.display = 'none'; hidden.forEach(x => { x.style.display = ''; }); hidden = []; const r = d.getElementById(ROW); if (r) r.setAttribute('aria-current', 'false'); }
   function ensureRow() {
     const nav = d.querySelector('.bui-nav-list'), old = rows(); if (!nav || !old.length || !d.querySelector('.bui-detail') || d.getElementById(ROW)) return;
     const r = old[old.length - 1].cloneNode(true); r.id = ROW; r.className = 'bui-row'; r.setAttribute('aria-current', 'false'); r.querySelectorAll('[id]').forEach(x => x.removeAttribute('id'));
@@ -2737,7 +2803,7 @@ function mountPanel(window, service, io) {
     if (!d.body || !d.querySelector('.bui')) { setTimeout(install, 500); return; }
     build(); ensureRow(); drawFloat();
     d.addEventListener('click', ev => { const row = ev.target.closest && ev.target.closest('.bui-row'); if (!navigating && row && row.id !== ROW) leave(); }, true);
-    new window.MutationObserver(() => { ensureRow(); const det = d.querySelector('.bui-detail'); if (active && det && !det.contains(sec)) det.appendChild(sec); }).observe(d.body, { childList: true, subtree: true });
+    watcher = new window.MutationObserver(l => { ensureRow(); keep(l); }); watcher.observe(d.body, { childList: true, subtree: true });
   })();
   return { render: () => { if (active || d.getElementById(ROW)) render(); }, fillSettings: () => { if (sec) fillSettings(); } };
 }
@@ -2768,6 +2834,7 @@ const diagnostics = window.__primibiaTrip ? null : new Diagnostics(); if (diagno
   setInterval(() => safe(() => { service.cavebotControl.reconcile(); }), 250);
   setInterval(() => safe(() => { service.manaRest.watch(); }), 250);
   setInterval(() => safe(() => { service.vida.watch(); }), 250);
+  setInterval(() => safe(() => { service.phone.watch(); }), 1000);
   setInterval(() => safe(() => { service.spears.watch().catch(e => service.noteFailure('recoger spears', e)); }), 300);
   setInterval(() => safe(() => { const r = service.escape.watch(); if (r) r.catch(e => { service.noteFailure('escape interno', e); service.say('ERROR en escape: ' + (e.message || e)); }); }), 250);
   setInterval(() => { if (service.recorder.recording) io.refreshHotbar(); }, 5000);
