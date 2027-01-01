@@ -332,6 +332,7 @@ function createEngineIo(window, diagnostics = null) {
     // Lo necesario para "Esperar al combate": monstruos vivos de este piso que Target tiene permitido atacar.
     // Id del monstruo que se está atacando, o null.
     targetId() { const a = debug.status().attack, id = a && typeof a === 'object' ? (a.id ?? null) : (a || null); return id || (diagnostics && diagnostics.decodedTarget && diagnostics.decodedTarget.id) || null; },
+    position() { const c = debug.status().center || {}; return Number.isFinite(c.x) && Number.isFinite(c.y) && Number.isFinite(c.z) ? [c.x, c.y, c.z] : null; },
     // Monstruos en pantalla a los que no hay camino (detrás de una pared). Otras criaturas no cuentan como pared:
     // al matarlas se pasa. Sin datos suficientes no se afirma nada: devuelve un conjunto vacío.
     walledOff(ids) {
@@ -1837,6 +1838,65 @@ class Road {
 module.exports = { Road };
 
 },
+"./antilure.cjs": function(module, exports, require) {
+'use strict';
+// Anti-lure al rematar: permite perseguir al objetivo herido solo un radio corto desde que empezo la huida.
+// Si no cae rapido, lo excluye temporalmente con una regla nativa de Target y deja que elija otro cercano.
+const LOW_HP = 30, MAX_SQM = 2, MAX_MS = 2500, IGNORE_MS = 10000;
+const clone = x => JSON.parse(JSON.stringify(x));
+class AntiLure {
+  constructor(service) { this.service = service; this.io = service.io; this.reset(); this.bans = 0; this.lastReason = null; }
+  reset() { this.id = null; this.anchor = null; this.start = 0; this.ban = null; }
+  // Solo caza normal. Viaje/escape/pruebas de camino tienen prioridad y no deben tocarse.
+  stop() { this.restore(); this.id = null; this.anchor = null; this.start = 0; }
+  restore() {
+    const b = this.ban; if (!b) return; this.ban = null;
+    try {
+      const full = this.io.getConfig();
+      if (!full || !full.target || !Array.isArray(full.target.list)) return;
+      if (JSON.stringify(full.target.list) === b.expected) { this.io.changeConfig(c => { c.target.list = clone(b.original); }); return; }
+      // La persona cambio la lista mientras tanto: quitar solo nuestra regla inyectada, no sus cambios.
+      const filtered = full.target.list.filter((e, i) => !(e && e.name === b.name && e.stance === 'ignore' && !b.original.some((o, j) => JSON.stringify(o) === JSON.stringify(e) && j === i)));
+      if (JSON.stringify(filtered) !== JSON.stringify(full.target.list)) this.io.changeConfig(c => { c.target.list = filtered; });
+    } catch (_) { }
+  }
+  ignore(name, now, reason) {
+    try {
+      this.restore();
+      const full = this.io.getConfig(); if (!full || !full.target || !name) return;
+      const original = clone(Array.isArray(full.target.list) ? full.target.list : []);
+      const list = clone(original);
+      if (!list.length) list.push({ name: '*', stance: full.target.stance || 'follow' });
+      list.push({ name, stance: 'ignore' });
+      this.ban = { name, original, until: now + IGNORE_MS, expected: JSON.stringify(list) };
+      this.io.changeConfig(c => { c.target.list = clone(list); });
+      this.bans++; this.lastReason = reason;
+      this.service.say('Anti-lure: ' + name + ' huyo con poca vida. Lo dejo ' + IGNORE_MS / 1000 + ' s y Target buscara otro.');
+      if (this.service.onChange) this.service.onChange();
+    } catch (e) { this.ban = null; this.service.trace('Anti-lure no pudo aplicar la pausa: ' + (e && e.message || e)); }
+  }
+  watch() {
+    const v = this.service, io = this.io, now = io.now();
+    if (this.ban) { if (now < this.ban.until) return; this.restore(); this.id = null; this.anchor = null; this.start = 0; }
+    if (v.busy() || v.starting || v.escape.guarded() || v.recorder.recording) { this.id = null; this.anchor = null; this.start = 0; return; }
+    const c = io.combat && io.combat(); if (!c || !c.inGame || c.lost || c.presence || c.dead || !c.botOn || !c.targetOn) { this.id = null; this.anchor = null; this.start = 0; return; }
+    const id = io.targetId(); if (!id) { this.id = null; this.anchor = null; this.start = 0; return; }
+    const m = (c.monsters || []).find(k => k.id === id); if (!m) return;
+    if (this.id !== id) { this.id = id; this.anchor = null; this.start = 0; }
+    if (m.hp > LOW_HP) { this.anchor = null; this.start = 0; return; }
+    const pos = io.position && io.position(); if (!pos) return;
+    if (this.anchor === null) { this.anchor = pos.slice(); this.start = now; return; }
+    const moved = Math.max(Math.abs(pos[0] - this.anchor[0]), Math.abs(pos[1] - this.anchor[1]));
+    const timedOut = now - this.start >= MAX_MS, tooFar = moved > MAX_SQM;
+    if (!timedOut && !tooFar) return;
+    const name = String(m.name || ''); const reason = tooFar ? 'radio ' + MAX_SQM + ' sqm' : 'tiempo ' + MAX_MS / 1000 + ' s';
+    this.id = null; this.anchor = null; this.start = 0;
+    this.ignore(name, now, reason);
+  }
+}
+module.exports = { AntiLure, LOW_HP, MAX_SQM, MAX_MS, IGNORE_MS };
+
+},
 "./alarma.cjs": function(module, exports, require) {
 'use strict';
 // Alarma al teléfono: el juego se cortó, el personaje dejó de avanzar, control de presencia o viaje fallido.
@@ -2129,7 +2189,7 @@ module.exports = { Diagnostics, tileMap };
 'use strict';
 // Reporte para diagnosticar fallos. No envía nada: el envío lo hace aparte "Enviar reporte.cmd".
 const { summary } = require('./routes.cjs');
-const VERSION = 'v54', LOG_LINES = 80, MAX_CHARS = 76000;
+const VERSION = 'v55', LOG_LINES = 80, MAX_CHARS = 76000;
 // Sin nombres: ni el del personaje ni los de otros jugadores hacen falta para reparar.
 function redact(text, character) {
   let t = String(text).replace(/(PK en pantalla: )[^\n]*/g, (_, p) => p + '(jugador).');
@@ -2194,6 +2254,7 @@ const { TripPlanner } = require('./core.cjs');
 const { cleanName, bankTalk, boats, withBoat, cleanLines, onlyGreeting, TripRoutes, startOf, endOf, dist, parseSaleList } = require('./routes.cjs');
 const { repair, knownFloors, importScript, labels } = require('./native_waypoints.cjs');
 const { TripRecorder } = require('./recorder.cjs');
+const { AntiLure } = require('./antilure.cjs');
 const { TripPlayer, fail, HEAR } = require('./player.cjs');
 const { depositAll, PHRASES, parsePhrases } = require('./bank.cjs');
 const { Escape } = require('./escape.cjs');
@@ -2227,7 +2288,7 @@ class TripService {
     this.io = io; this.onChange = onChange; this.playerOptions = playerOptions;
     this.settings = { auto: false, autoOro: 0, cooldownMin: 2, frases: PHRASES.slice(), hotkeyBanco: null, autoReporte: true, esperar: false, esperarDist: 3, vigilante: true, datosJuego: '', autoDrop: false, autoDropIds: [], waitMana: false, manaPause: 30, manaFull: 100, pushParcels: true, spears: true, spearsLow: 3, banquero: '', alarmaTel: true, alarmaSeg: 60 }; this.planner = new TripPlanner(this.settings); this.playerOptions = { ...playerOptions, pushObstacles: true }; this.cavebotControl = new CavebotControl(this);
     this.state = 'idle'; this.message = ''; this.blocked = false; this.pending = false; this.player = null; this.character = null; this.progress = null; this.log = []; this.failures = []; this.reportAt = null; this.lastReport = null;
-    this.saving = Promise.resolve(); this.setRoutes(new TripRoutes()); this.escape = new Escape(this); this.combat = new Combat(this); this.compat = new Compat(this); this.autoDrop = new AutoDrop(this); this.manaRest = new ManaRest(this); this.spears = new SpearPick(this); this.profiles = new Profiles(this); this.vida = new Vida(this); this.road = new Road(this); this.phone = new PhoneAlarm(this);
+    this.saving = Promise.resolve(); this.setRoutes(new TripRoutes()); this.escape = new Escape(this); this.combat = new Combat(this); this.compat = new Compat(this); this.autoDrop = new AutoDrop(this); this.manaRest = new ManaRest(this); this.spears = new SpearPick(this); this.profiles = new Profiles(this); this.vida = new Vida(this); this.road = new Road(this); this.phone = new PhoneAlarm(this); this.antiLure = new AntiLure(this);
   }
   setRoutes(routes) { this.learned = new Map(); this.routes = routes; this.recorder = new TripRecorder(routes, { tileKind: t => this.io.tileKind(t), now: () => this.io.now(), bankPhrases: () => this.settings.frases, learned: this.learned, onChange: save => { if (save) this.save(); this.onChange(); } }); }
   // Ruta lista para reproducir: con los cambios de piso mal grabados corregidos. Lo guardado no se toca.
@@ -2834,6 +2895,7 @@ const diagnostics = window.__primibiaTrip ? null : new Diagnostics(); if (diagno
   setInterval(() => safe(() => { service.cavebotControl.reconcile(); }), 250);
   setInterval(() => safe(() => { service.manaRest.watch(); }), 250);
   setInterval(() => safe(() => { service.vida.watch(); }), 250);
+  setInterval(() => safe(() => { service.antiLure.watch(); }), 200);
   setInterval(() => safe(() => { service.phone.watch(); }), 1000);
   setInterval(() => safe(() => { service.spears.watch().catch(e => service.noteFailure('recoger spears', e)); }), 300);
   setInterval(() => safe(() => { const r = service.escape.watch(); if (r) r.catch(e => { service.noteFailure('escape interno', e); service.say('ERROR en escape: ' + (e.message || e)); }); }), 250);
