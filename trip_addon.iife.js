@@ -886,7 +886,7 @@ class TripPlayer {
       else if (step.k === 'u') { await this.useStep(step); i++; }
       else if (step.k === 'wait') { await this.wait(step.ms); i++; }
       else if (step.k === 'talk') { await this.talkStep(step); i++; }
-      else if (step.k === 'f') { await this.floor(step); i++; }
+      else if (step.k === 'f') { await this.floor(step, steps.slice(Math.max(0, i - 2), i).filter(x => x.k === 'm').map(x => x.p)); i++; }
       else if (step.k === 'h') { await this.hotkey(step); i++; }
       else if (step.k === 'sell') { await this.sell(step.items); i++; }
       else { if (onBank) await onBank(); i++; }
@@ -906,6 +906,8 @@ class TripPlayer {
         else if (d < nearest) { nearest = d; this.lastProgress = now; }
       } else for (let j = Math.min(end, i + this.o.lookahead + 2); j >= i; j--) if (!loose(j) && same(steps[j].p, pos)) { i = j + 1; this.lastProgress = now; this.onStep(j, steps.length, steps[j]); break; }
       if (i > end) return i;
+      // El salto que sigue ya lo transportó antes de verlo en la última casilla: continúa desde el otro lado.
+      const hop = steps[end + 1]; if (hop && hop.k === 'f' && !hop.loose && (hop.via === 'teleport' || hop.via === 'auto') && end - i <= this.o.lookahead + 2 && hop.p[2] === pos[2] && dist(hop.p, pos) <= 2 && dist(hop.p, steps[end].p) > 15) return end + 1;
       if (!last || !same(last, pos)) { last = pos; movedAt = now; }
       if (steps[i].p[2] !== pos[2]) throw fail('off-route', 'cambió de piso fuera de la ruta');
       if (now - this.lastProgress > this.o.stuckMs) throw fail('stuck', 'atascado en ' + pos.join(',') + ' sin poder llegar a ' + steps[i].p.join(','));
@@ -954,7 +956,7 @@ class TripPlayer {
     c.sort((a, b) => (a.k === 'step' ? 0 : 1) - (b.k === 'step' ? 0 : 1) || a.d - b.d);
     return c.length ? { ...f, via: c[0].k, t: c[0].t } : f;
   }
-  async floor(f) {
+  async floor(f, before2 = []) {
     let from = null;
     const arrived = s => !f.loose ? s.position[2] === f.p[2] && dist(s.position, f.p) <= 2
       : f.via === 'teleport' ? !!from && dist(from, s.position) > 3 : s.position[2] === f.p[2];
@@ -962,7 +964,7 @@ class TripPlayer {
     // Si el teleport/entrada ya dejó al personaje en el destino, no enviar ninguna tecla más.
     if (arrived(s)) { await this.wait(this.o.settleMs); return; }
     f = this.liveFloor(f); if (f.t && f.t[2] === s.position[2] && dist(f.t, s.position) > 1) { s = await this.approach(f.t, arrived); if (arrived(s)) { await this.wait(this.o.settleMs); return; } }
-    if (!f.loose && f.p[2] === s.position[2] && (f.via === 'teleport' || f.via === 'auto')) return this.jump(f, arrived);
+    if (!f.loose && f.p[2] === s.position[2] && (f.via === 'teleport' || f.via === 'auto')) return this.jump(f, arrived, before2);
     from = s.position; const before = f.via === 'shovel' && this.io.tileIds ? String(this.io.tileIds(f.t)) : null;
     if (f.t && dist(f.t, from) > 1) throw fail('off-route', 'el cambio de piso no está al lado');
     for (let n = 0; n < 10; n++) {
@@ -1007,10 +1009,15 @@ class TripPlayer {
   }
   // Salto en el mismo piso: se cruza pisando la casilla. Si pisándola no pasa nada, ahí lleva un capitán.
   // Nunca "usa" la casilla propia: eso era un clic derecho sobre el personaje.
-  async jump(f, arrived) {
+  // La casilla grabada del salto es una suposición (la siguiente en la dirección en que se caminaba): la que transporta
+  // suele ser la última pisada. Si no cruza, sale de ella y la vuelve a pisar.
+  async jump(f, arrived, before2 = []) {
+    const home = before2.length ? before2[before2.length - 1] : null, back = home && f.t && home[2] === f.t[2] && dist(home, f.t) <= 1 && !same(home, f.t) ? home : null;
+    let again = false;
     let stood = !f.t;
     const seen = async ms => { for (const until = this.io.now() + ms; ;) { const s = await this.look(); if (arrived(s)) { await this.wait(this.o.settleMs); return true; } if (f.t && same(s.position, f.t)) stood = true; if (this.io.now() >= until) return false; await this.io.sleep(this.o.tickMs); } };
     for (let n = 0; f.t && n < 3; n++) {
+      if (n && back && await this.restep(back, before2[before2.length - 2], f.t, seen, () => { again = true; })) return;
       let s = await this.combat(await this.look(), n > 0), at = s.position; if (arrived(s)) return;
       if (same(at, f.t)) { // ya está encima: sale y vuelve a entrar
         const side = [[-1, 0], [1, 0], [0, -1], [0, 1]].find(d => !this.io.tileBlocked || this.io.tileBlocked([at[0] + d[0], at[1] + d[1], at[2]]) === false) || [-1, 0];
@@ -1020,11 +1027,31 @@ class TripPlayer {
       if (!same(at, f.t)) await this.io.step(f.t[0] - at[0], f.t[1] - at[1]);
       if (await seen(2500)) return;
     }
+    if (back && await this.restep(back, before2[before2.length - 2], f.t, seen, () => { again = true; })) return;
     const where = (f.t || (await this.look()).position).join(',');
-    if (!stood) throw fail('floor', 'no se pudo pisar la casilla del salto en ' + where);
+    if (!stood) throw fail('floor', 'no se pudo pisar la casilla del salto en ' + where + (again ? '; también volví a pisar ' + back.join(',') + ' y no cruzó' : ''));
     const lines = this.onBoat(f);
     if (lines && lines.length) { this.onNote('Pisando no se cruza: hablo con el capitán.'); return this.talkStep({ k: 'talk', lines, waitMove: true, p: f.p }); }
     throw fail('boat', 'en ' + where + ' no se cruza pisando: ahí te lleva un capitán. Escribe sus frases en BARCOS y pulsa Guardar');
+  }
+  // Sale de la casilla (por donde vino, o por otra libre que no sea un cambio de piso) y vuelve a entrar. true = cruzó.
+  async restep(home, came, avoid, seen, done) {
+    const go = async to => {
+      const s = await this.combat(await this.look(), true), at = s.position; if (same(at, to)) return true; if (at[2] !== to[2] || dist(at, to) > 6) return false;
+      if (dist(at, to) === 1) await this.io.step(to[0] - at[0], to[1] - at[1]); else await this.io.walk(to, at);
+      for (const until = this.io.now() + 2000; this.io.now() < until;) { const p = (await this.look()).position; if (same(p, to)) return true; if (p[2] !== to[2] || dist(p, to) > 6) return false; await this.io.sleep(this.o.tickMs); }
+      return false;
+    };
+    if (await seen(0)) return true;
+    if (same((await this.look()).position, home)) {
+      const free = t => !same(t, avoid) && (!this.io.tileBlocked || this.io.tileBlocked(t) === false) && ['none', null].includes(this.io.tileKind(t));
+      const near = [[0, 1], [-1, 0], [1, 0], [0, -1], [-1, 1], [1, 1], [-1, -1], [1, -1]].map(d => [home[0] + d[0], home[1] + d[1], home[2]]);
+      const sides = [...(came && came[2] === home[2] && dist(came, home) === 1 ? [came] : []), ...near].filter(free); let out = false;
+      for (const t of sides.slice(0, 3)) { if (await go(t)) { out = true; break; } if (await seen(0)) return true; }
+      if (!out) return false;
+    }
+    this.onNote('El salto no cruzó: vuelvo a pisar ' + home.join(',') + '.');
+    if (await go(home)) done(); return seen(2500);
   }
   async say(text) { return await this.io.chat(text); }
   // Diálogo de NPC grabado (hi / carlin / yes…). Si waitMove=true es un barco: espera el teletransporte.
@@ -2226,7 +2253,7 @@ module.exports = { Diagnostics, tileMap };
 'use strict';
 // Reporte para diagnosticar fallos. No envía nada: el envío lo hace aparte "Enviar reporte.cmd".
 const { summary } = require('./routes.cjs');
-const VERSION = 'v56', LOG_LINES = 80, MAX_CHARS = 76000;
+const VERSION = 'v57', LOG_LINES = 80, MAX_CHARS = 76000;
 // Sin nombres: ni el del personaje ni los de otros jugadores hacen falta para reparar.
 function redact(text, character) {
   let t = String(text).replace(/(PK en pantalla: )[^\n]*/g, (_, p) => p + '(jugador).');
