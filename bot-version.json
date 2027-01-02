@@ -1,14 +1,14 @@
 {
   "schema": 1,
   "package": "com.primibiaengine.app",
-  "version_code": 11203,
-  "version_name": "1.14.1-v55",
+  "version_code": 11204,
+  "version_name": "1.14.1-v56",
   "apk_file": "PrimibiaTripBeta.apk",
-  "apk_bytes": 2464765,
-  "sha256": "ba29efdc9559acb0d5ad1a25ad5c5245353ddf4943130cf98de16333d0856259",
-  "publicado": "2027-01-01T20:35:00-03:00",
+  "apk_bytes": 2468861,
+  "sha256": "07c520ac285e6b6d00b3d1cbf820bdb943bb4ed0651fd7338b136b2512937008",
+  "publicado": "2027-01-01T22:05:00-03:00",
   "cambios": [
-    "Viaje v55 con anti-lure al rematar y todo lo de v54.",
+    "Viaje v56 con auto-respuesta por palabras clave y todo lo anterior.",
     "APK completa cliente+bot con autoactualizador nativo. Se conserva la firma."
   ]
 }
