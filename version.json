@@ -1,15 +1,15 @@
 {
-  "version": 55,
-  "sha256": "85cc541e60e9ebc6f003a134eeb2ffdb3bd9f92840e6f91c232d5b7ff2954200",
-  "bytes": 285394,
+  "version": 56,
+  "sha256": "d41a716eba4014ef201c55de5296ba86a4e79f1dc55444c372b31486c85999ed",
+  "bytes": 288898,
   "cambios": [
-    "v55 anti-lure al rematar: a <=30% HP ancla la persecucion y la limita a 2 sqm o 2.5 s.",
-    "Si el objetivo huye mas, lo excluye 10 s con regla nativa y Target puede elegir otro cercano.",
-    "Conserva v54: pestaña estable, alarma al telefono, EDITAR IDA corregido."
+    "v56 Auto-respuesta: detecta bot/b0t/botter/botr/btr/afk y palabras personalizadas.",
+    "Responde en publico y privado con respuestas rotativas por persona: -.-, no, ..., lol, looser?, etc.; evita repetir y respeta cooldown.",
+    "Conserva anti-lure, alarma, pestaña estable y todo Viaje."
   ],
   "asar_file": "app.asar",
-  "asar_bytes": 7321082,
-  "asar_sha256": "7af2ae59d5dea0195100ee49fb06ba645af80d76a0347f671ceb5ebcf6e87061",
+  "asar_bytes": 7324981,
+  "asar_sha256": "e1f677c7ea947d0745862e0a53eb478cb8037abd1ddac33ad1014fbac8deb982",
   "apk_version": 3,
   "apk_bytes": 29145,
   "apk_sha256": "4431e7993ae0074fffc3cc0fcad7efe48f73485c4438fda2505fb1bd1c912d79",
