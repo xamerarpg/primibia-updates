@@ -1,15 +1,15 @@
 {
-  "version": 56,
-  "sha256": "d41a716eba4014ef201c55de5296ba86a4e79f1dc55444c372b31486c85999ed",
-  "bytes": 288898,
+  "version": 57,
+  "sha256": "66788373fbab0982bb46a8f37e091a4127c77548c5a277d4e8e286bb8a7a5c9d",
+  "bytes": 291696,
   "cambios": [
-    "v56 Auto-respuesta: detecta bot/b0t/botter/botr/btr/afk y palabras personalizadas.",
-    "Responde en publico y privado con respuestas rotativas por persona: -.-, no, ..., lol, looser?, etc.; evita repetir y respeta cooldown.",
-    "Conserva anti-lure, alarma, pestaña estable y todo Viaje."
+    "v57 saltos: si no cruza, vuelve a pisar hasta 3 veces desde IDA y VUELTA sin regrabar.",
+    "Si el transporte ocurre entre lecturas, detecta que ya cruzo y continua.",
+    "Error claro con casillas probadas. Conserva v56 auto-respuesta y v55 anti-lure."
   ],
   "asar_file": "app.asar",
-  "asar_bytes": 7324981,
-  "asar_sha256": "e1f677c7ea947d0745862e0a53eb478cb8037abd1ddac33ad1014fbac8deb982",
+  "asar_bytes": 7327869,
+  "asar_sha256": "b6d93832b86066e76966d57df0594b99507d47da7312a85f4c7d38a3ebfb69b5",
   "apk_version": 3,
   "apk_bytes": 29145,
   "apk_sha256": "4431e7993ae0074fffc3cc0fcad7efe48f73485c4438fda2505fb1bd1c912d79",
