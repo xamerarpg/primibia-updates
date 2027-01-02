@@ -426,6 +426,7 @@ function createEngineIo(window, diagnostics = null) {
       return best;
     },
     async chat(text) { const msg = String(text == null ? '' : text).trim().slice(0,120); if(!msg) return {ok:false,error:'mensaje vacío'}; let why = null; for(const channel of [1,0]) { let r = await client('chat', {channel,text:msg}); why = failure(r); if(!why) return {ok:true,channel}; } return {ok:false,error:why||'chat falló'}; },
+    async pm(to, text) { try { const r = await host.act({ kind: 'pm', to: String(to), text: String(text || '').slice(0,120) }); return r || { ok: true }; } catch (e) { return { ok: false, error: e && e.message || String(e) }; } },
     hotbar: () => slots,
     findText: text => slots.find(s => s.type === 'text' && norm(s.name) === norm(text) && s.auto !== false && usable(s)) || null,
     findSpoken: text => io.findText(text) || slots.find(s => s.type === 'spell' && norm(s.words) === norm(text) && usable(s)) || null,
@@ -522,7 +523,7 @@ function createEngineIo(window, diagnostics = null) {
         try {
           onTick(); const me = runtime.session.character;
           if (diagnostics) for (const m of messages || []) if (m && m.name === 'cancelTarget') { diagnostics.attackEvent('el servidor quitó el objetivo'); diagnostics.decodedTarget = null; diagnostics.lastTarget = null; }
-          for (const m of messages || []) if (m && m.name === 'textMessage' && typeof m.text === 'string') onText(m.text);
+          for (const m of messages || []) if (m && m.name === 'textMessage' && typeof m.text === 'string') onText(m.text, m);
           for (const m of messages || []) if (m && m.name === 'talk' && me && m.author === me && m.mode >= 1 && m.mode <= 3) onSpoke(String(m.text || ''));
         } catch (e) { if (diagnostics) diagnostics.fault('mensajes del juego', e); else if (window.console) window.console.error('Viaje', e); }
         return out;
@@ -1897,6 +1898,42 @@ class AntiLure {
 module.exports = { AntiLure, LOW_HP, MAX_SQM, MAX_MS, IGNORE_MS };
 
 },
+"./autoreply.cjs": function(module, exports, require) {
+'use strict';
+const BUILT = ['bot', 'b0t', 'botter', 'botr', 'btr', 'afk'];
+const DEFAULT_RESP = ['-.-', 'no', '...', 'lol', 'looser?', 'que dices', 'no soy bot', 'estoy jugando', 'jajaja'];
+const AFK_RESP = ['vuelvo', 'estoy aqui', 'ya estoy'];
+const COOLDOWN_MS = 20000, GLOBAL_MS = 2500;
+const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+function terms(raw) { return String(raw || '').split(/[\n,;]+/).map(norm).filter(Boolean); }
+function matches(text, customs) {
+  const tokens = norm(text).split(/\s+/).filter(Boolean); if (!tokens.length) return null;
+  const all = BUILT.concat(terms(customs)); let afk = false, bot = false;
+  for (const t of tokens) { if (!all.includes(t)) continue; if (t === 'afk') afk = true; else bot = true; }
+  return bot ? 'bot' : afk ? 'afk' : null;
+}
+class AutoReply {
+  constructor(service) { this.v = service; this.io = service.io; this.reset(); }
+  reset() { this.people = new Map(); this.lastGlobal = -Infinity; this.sent = 0; }
+  heard(text, msg) {
+    const v = this.v, io = this.io, s = v.settings || {}; if (s.autoResp === false || v.busy() || v.starting || v.escape.guarded()) return null;
+    const m = msg && typeof msg === 'object' ? msg : {}, author = String(m.author || '').trim(); if (!author) return null;
+    if (v.character && author.toLowerCase() === String(v.character).toLowerCase()) return null; if (m.isSelf === true || m.own === true) return null;
+    const kind = matches(m.text || text, s.autoRespPalabras || ''); if (!kind) return null;
+    const now = io.now(), key = author.toLowerCase(), p = this.people.get(key) || { i: 0, last: -Infinity, lastReply: '' };
+    if (now - p.last < (Number(s.autoRespCooldown) || COOLDOWN_MS) || now - this.lastGlobal < GLOBAL_MS) return null;
+    const custom = terms(s.autoRespRespuestas || ''); let pool = custom.length ? custom : kind === 'afk' ? AFK_RESP : DEFAULT_RESP;
+    let reply = pool[p.i % pool.length]; if (reply === p.lastReply && pool.length > 1) reply = pool[(p.i + 1) % pool.length];
+    p.i = pool.indexOf(reply) + 1; p.last = now; p.lastReply = reply; this.lastGlobal = now; this.people.set(key, p);
+    const priv = m.mode === 4 || m.private === true || m.kind === 'pm';
+    Promise.resolve(priv && typeof io.pm === 'function' ? io.pm(author, reply) : io.chat(reply)).catch(() => {});
+    this.sent++; s.autoRespLast = reply; if (typeof v.onChange === 'function') v.onChange();
+    return { reply, kind, author, channel: priv ? 'private' : 'public' };
+  }
+}
+module.exports = { AutoReply, matches, DEFAULT_RESP, AFK_RESP, BUILT };
+
+},
 "./alarma.cjs": function(module, exports, require) {
 'use strict';
 // Alarma al teléfono: el juego se cortó, el personaje dejó de avanzar, control de presencia o viaje fallido.
@@ -2189,7 +2226,7 @@ module.exports = { Diagnostics, tileMap };
 'use strict';
 // Reporte para diagnosticar fallos. No envía nada: el envío lo hace aparte "Enviar reporte.cmd".
 const { summary } = require('./routes.cjs');
-const VERSION = 'v55', LOG_LINES = 80, MAX_CHARS = 76000;
+const VERSION = 'v56', LOG_LINES = 80, MAX_CHARS = 76000;
 // Sin nombres: ni el del personaje ni los de otros jugadores hacen falta para reparar.
 function redact(text, character) {
   let t = String(text).replace(/(PK en pantalla: )[^\n]*/g, (_, p) => p + '(jugador).');
@@ -2255,6 +2292,7 @@ const { cleanName, bankTalk, boats, withBoat, cleanLines, onlyGreeting, TripRout
 const { repair, knownFloors, importScript, labels } = require('./native_waypoints.cjs');
 const { TripRecorder } = require('./recorder.cjs');
 const { AntiLure } = require('./antilure.cjs');
+const { AutoReply } = require('./autoreply.cjs');
 const { TripPlayer, fail, HEAR } = require('./player.cjs');
 const { depositAll, PHRASES, parsePhrases } = require('./bank.cjs');
 const { Escape } = require('./escape.cjs');
@@ -2286,9 +2324,9 @@ class TripService {
   constructor(io, { onChange = () => {}, playerOptions = {}, diagnostics = null } = {}) {
     this.diagnostics = diagnostics || new Diagnostics(() => io.now()); this.diagnostics.onFault = () => { this.reportSoon(); this.onChange(); };
     this.io = io; this.onChange = onChange; this.playerOptions = playerOptions;
-    this.settings = { auto: false, autoOro: 0, cooldownMin: 2, frases: PHRASES.slice(), hotkeyBanco: null, autoReporte: true, esperar: false, esperarDist: 3, vigilante: true, datosJuego: '', autoDrop: false, autoDropIds: [], waitMana: false, manaPause: 30, manaFull: 100, pushParcels: true, spears: true, spearsLow: 3, banquero: '', alarmaTel: true, alarmaSeg: 60 }; this.planner = new TripPlanner(this.settings); this.playerOptions = { ...playerOptions, pushObstacles: true }; this.cavebotControl = new CavebotControl(this);
+    this.settings = { auto: false, autoOro: 0, cooldownMin: 2, frases: PHRASES.slice(), hotkeyBanco: null, autoReporte: true, esperar: false, esperarDist: 3, vigilante: true, datosJuego: '', autoDrop: false, autoDropIds: [], waitMana: false, manaPause: 30, manaFull: 100, pushParcels: true, spears: true, spearsLow: 3, banquero: '', alarmaTel: true, alarmaSeg: 60, autoResp: true, autoRespPalabras: '', autoRespRespuestas: '', autoRespEstado: '' }; this.planner = new TripPlanner(this.settings); this.playerOptions = { ...playerOptions, pushObstacles: true }; this.cavebotControl = new CavebotControl(this);
     this.state = 'idle'; this.message = ''; this.blocked = false; this.pending = false; this.player = null; this.character = null; this.progress = null; this.log = []; this.failures = []; this.reportAt = null; this.lastReport = null;
-    this.saving = Promise.resolve(); this.setRoutes(new TripRoutes()); this.escape = new Escape(this); this.combat = new Combat(this); this.compat = new Compat(this); this.autoDrop = new AutoDrop(this); this.manaRest = new ManaRest(this); this.spears = new SpearPick(this); this.profiles = new Profiles(this); this.vida = new Vida(this); this.road = new Road(this); this.phone = new PhoneAlarm(this); this.antiLure = new AntiLure(this);
+    this.saving = Promise.resolve(); this.setRoutes(new TripRoutes()); this.escape = new Escape(this); this.combat = new Combat(this); this.compat = new Compat(this); this.autoDrop = new AutoDrop(this); this.manaRest = new ManaRest(this); this.spears = new SpearPick(this); this.profiles = new Profiles(this); this.vida = new Vida(this); this.road = new Road(this); this.phone = new PhoneAlarm(this); this.antiLure = new AntiLure(this); this.autoReply = new AutoReply(this);
   }
   setRoutes(routes) { this.learned = new Map(); this.routes = routes; this.recorder = new TripRecorder(routes, { tileKind: t => this.io.tileKind(t), now: () => this.io.now(), bankPhrases: () => this.settings.frases, learned: this.learned, onChange: save => { if (save) this.save(); this.onChange(); } }); }
   // Ruta lista para reproducir: con los cambios de piso mal grabados corregidos. Lo guardado no se toca.
@@ -2497,7 +2535,7 @@ class TripService {
     if (!(this.settings.autoOro > 0) || !(gold >= this.settings.autoOro) || this.io.now() < (this.warnedAt ?? -Infinity) + 300000) return;
     this.warnedAt = this.io.now(); const text = 'Hay ' + gold + ' de oro y no puedo ir al banco: ' + this.problems().join('; ') + '.'; this.say(text); this.io.alert(text);
   }
-  heard(text) { this.vida.heard(text); this.escape.heard(text); if (/too heavy|not enough cap|demasiado pesad/i.test(text)) this.spears.tooHeavy(); }
+  heard(text, msg) { this.vida.heard(text); this.escape.heard(text); if (this.autoReply) this.autoReply.heard(text, msg); if (/too heavy|not enough cap|demasiado pesad/i.test(text)) this.spears.tooHeavy(); }
   sample() { if (!this.recorder.recording) return; if (this.io.cavebotOn()) return this.closeRecording(); const s = this.io.snapshot(); if (s && s.inGame) this.recorder.sample(s.position); }
   spoke(text) { this.vida.spoke(text); if (this.recorder.recording && !this.busy()) this.recorder.spoke(text, this.io.findSpoken(text)); }
   // Prueba de una sola ruta: no habla con el banco ni cambia el Cavebot.
